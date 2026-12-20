@@ -43,7 +43,10 @@ export const auth = betterAuth({
     modelName: "betterAuthVerifications",
   },
 
-  trustedOrigins: ["http://localhost:3000"],
+  trustedOrigins: [
+  "http://localhost:3000",
+  "https://blood-donation-system-client.vercel.app",
+],
 
   advanced: {
     database: {
