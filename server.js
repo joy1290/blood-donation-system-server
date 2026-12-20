@@ -13,15 +13,20 @@ import { auth } from "./auth.js";
 
 const app = express();
 
-app.use(
-  cors({
-    origin: [
-      "http://localhost:3000",
-      "https://blood-donation-system-client.vercel.app",
-    ],
-    credentials: true,
-  })
-);
+const corsOptions = {
+  origin: [
+    "http://localhost:3000",
+    "https://blood-donation-system-client.vercel.app",
+  ],
+  methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+  allowedHeaders: ["Content-Type", "Authorization"],
+  credentials: true,
+};
+
+app.use(cors(corsOptions));
+
+// Explicitly handle Better Auth preflight requests
+app.options(/\/api\/auth\/.*/, cors(corsOptions));
 
 // Better Auth handler must come before express.json()
 app.all("/api/auth/{*any}", toNodeHandler(auth));
