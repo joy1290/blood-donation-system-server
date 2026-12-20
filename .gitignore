@@ -1,0 +1,23 @@
+# Dependencies
+node_modules/
+
+# Environment secrets
+.env
+.env.*
+!.env.example
+
+# User data and backups
+users-backup.json
+backup-users.js
+audit-users.js
+inspect-better-auth.js
+migrate-users-to-better-auth.js
+test-migrated-login.js
+server.backup.js
+
+# Logs
+*.log
+
+# OS files
+.DS_Store
+Thumbs.db
