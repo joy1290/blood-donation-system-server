@@ -49,9 +49,17 @@ export const auth = betterAuth({
   "https://blood-donation-system-client.vercel.app",
 ],
 
-  advanced: {
-    database: {
-      generateId: () => new ObjectId().toHexString(),
-    },
+advanced: {
+  database: {
+    generateId: () => new ObjectId().toHexString(),
   },
+
+  defaultCookieAttributes: {
+    sameSite:
+      process.env.NODE_ENV === "production" ? "none" : "lax",
+    secure: process.env.NODE_ENV === "production",
+    httpOnly: true,
+    path: "/",
+  },
+},
 });

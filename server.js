@@ -26,10 +26,10 @@ const corsOptions = {
 app.use(cors(corsOptions));
 
 // Explicitly handle Better Auth preflight requests
-app.options(/\/api\/auth\/.*/, cors(corsOptions));
+app.options(/^\/api\/auth(\/.*)?$/, cors(corsOptions));
 
 // Better Auth handler must come before express.json()
-app.all("/api/auth/{*any}", toNodeHandler(auth));
+app.all(/^\/api\/auth(\/.*)?$/, toNodeHandler(auth));
 
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
@@ -121,6 +121,24 @@ async function startServer() {
         });
       }
     }
+
+// ================= GET LOGGED-IN USER =================
+
+app.get("/api/users/me", requireAuth, async (req, res) => {
+  try {
+    return res.status(200).json({
+      success: true,
+      user: req.user,
+    });
+  } catch (error) {
+    console.error("Get Current User Error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Failed to fetch user profile.",
+    });
+  }
+});
 
     // ================= REGISTER =================
 
@@ -1429,11 +1447,7 @@ Rules:
 // ==================== SERVER START ====================
 
 
-app.listen(process.env.PORT || 5000, () => {
-  console.log(
-    `Server running on port ${process.env.PORT || 5000}`
-  );
-});
+
 
 } catch (error) {
   console.error("MongoDB Connection Failed:", error);
