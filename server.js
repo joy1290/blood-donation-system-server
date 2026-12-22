@@ -1213,6 +1213,13 @@ app.get("/api/funding", requireAuth, async (req, res) => {
     const fundings = await db
       .collection("fundings")
       .find({ status: "success" })
+      .project({
+        userName: 0,
+        userEmail: 0,
+        phone: 0,
+        userId: 0,
+        tranId: 0
+      })
       .sort({ paymentDate: -1 })
       .toArray();
 
