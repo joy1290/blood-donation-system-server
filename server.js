@@ -1172,15 +1172,15 @@ app.post("/api/funding/success", async (req, res) => {
   try {
     await verifyAndUpdateFunding(req.body);
 
-    return res.redirect(
-      `${process.env.FRONTEND_URL}/dashboard/funding?status=success`
-    );
+ return res.redirect(
+  `${process.env.FRONTEND_URL}/funding?status=success`
+);
   } catch (error) {
     console.error("Payment Verification Error:", error);
 
-    return res.redirect(
-      `${process.env.FRONTEND_URL}/dashboard/funding?status=failed`
-    );
+  return res.redirect(
+  `${process.env.FRONTEND_URL}/funding?status=failed`
+);
   }
 });
 
@@ -1192,7 +1192,7 @@ app.post("/api/funding/success", async (req, res) => {
 
 app.post("/api/funding/fail", async (req, res) => {
   return res.redirect(
-    `${process.env.FRONTEND_URL}/dashboard/funding?status=failed`
+    `${process.env.FRONTEND_URL}/funding?status=failed`
   );
 });
 
@@ -1204,7 +1204,7 @@ app.post("/api/funding/fail", async (req, res) => {
 
 app.post("/api/funding/cancel", async (req, res) => {
   return res.redirect(
-    `${process.env.FRONTEND_URL}/dashboard/funding?status=cancelled`
+    `${process.env.FRONTEND_URL}/funding?status=cancelled`
   );
 });
 
@@ -1222,7 +1222,7 @@ app.post("/api/funding/ipn", async (req, res) => {
   }
 });
 
-// ================= END FUNDING VERIFICATION =================
+// ================= END FUNDING VERIFICATION =================, n
 
 
 
