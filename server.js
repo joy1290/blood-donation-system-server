@@ -903,9 +903,13 @@ app.patch(
 
 
 
-// ================= FUNDING: INITIALIZE PAYMENT =================
+
+ // ================= FUNDING: INITIALIZE PAYMENT =================
 
 app.post("/api/funding/init", requireAuth, async (req, res) => {
+  let tranId = null;
+  let fundingCreated = false;
+
   try {
     const { amount, phone } = req.body;
 
@@ -922,7 +926,10 @@ app.post("/api/funding/init", requireAuth, async (req, res) => {
       });
     }
 
-    if (!/^01[3-9]\d{8}$/.test(phone || "")) {
+    if (
+      typeof phone !== "string" ||
+      !/^01[3-9]\d{8}$/.test(phone)
+    ) {
       return res.status(400).json({
         success: false,
         message: "Please provide a valid Bangladeshi phone number.",
@@ -941,7 +948,7 @@ app.post("/api/funding/init", requireAuth, async (req, res) => {
       });
     }
 
-    const tranId = `BB-${randomUUID()}`;
+    tranId = `BB-${randomUUID()}`;
 
     const fundingCollection = db.collection("fundings");
 
@@ -957,14 +964,16 @@ app.post("/api/funding/init", requireAuth, async (req, res) => {
       createdAt: new Date(),
     });
 
+    fundingCreated = true;
+
     const sslcz = new SSLCommerzPayment(
       process.env.SSLCOMMERZ_STORE_ID,
       process.env.SSLCOMMERZ_STORE_PASSWORD,
       process.env.SSLCOMMERZ_IS_LIVE === "true"
     );
 
-    const backendUrl = process.env.BACKEND_URL;
-    const frontendUrl = process.env.FRONTEND_URL;
+    const backendUrl = process.env.BACKEND_URL.replace(/\/+$/, "");
+    const frontendUrl = process.env.FRONTEND_URL.replace(/\/+$/, "");
 
     const paymentData = {
       total_amount: fundAmount,
@@ -981,7 +990,7 @@ app.post("/api/funding/init", requireAuth, async (req, res) => {
       product_category: "Donation",
       product_profile: "general",
 
-      cus_name: req.user.name,
+      cus_name: req.user.name || "BloodBridge User",
       cus_email: req.user.email,
       cus_add1: req.user.upazila || req.user.district || "Bangladesh",
       cus_city: req.user.district || "Dhaka",
@@ -995,8 +1004,16 @@ app.post("/api/funding/init", requireAuth, async (req, res) => {
 
     if (!response?.GatewayPageURL) {
       await fundingCollection.updateOne(
-        { tranId },
-        { $set: { status: "init_failed" } }
+        {
+          tranId,
+          status: "pending",
+        },
+        {
+          $set: {
+            status: "init_failed",
+            updatedAt: new Date(),
+          },
+        }
       );
 
       return res.status(502).json({
@@ -1014,6 +1031,27 @@ app.post("/api/funding/init", requireAuth, async (req, res) => {
   } catch (error) {
     console.error("Funding Initialization Error:", error);
 
+    // If payment initialization failed after creating a transaction,
+    // mark it as init_failed only if it is still pending.
+    if (tranId && fundingCreated) {
+      try {
+        await db.collection("fundings").updateOne(
+          {
+            tranId,
+            status: "pending",
+          },
+          {
+            $set: {
+              status: "init_failed",
+              updatedAt: new Date(),
+            },
+          }
+        );
+      } catch (dbError) {
+        console.error("Funding Status Update Error:", dbError);
+      }
+    }
+
     return res.status(500).json({
       success: false,
       message: "Failed to initialize funding payment.",
@@ -1027,27 +1065,30 @@ app.post("/api/funding/init", requireAuth, async (req, res) => {
 // ================= FUNDING: PAYMENT VERIFICATION =================
 
 async function verifyAndUpdateFunding(paymentData) {
-  const { tran_id, val_id } = paymentData;
+  const { tran_id, val_id } = paymentData || {};
 
-  if (!tran_id || !val_id) {
+  if (
+    typeof tran_id !== "string" ||
+    typeof val_id !== "string" ||
+    !tran_id.trim() ||
+    !val_id.trim()
+  ) {
     throw new Error("Transaction ID or Validation ID missing.");
   }
 
   const fundingCollection = db.collection("fundings");
 
-  const funding = await fundingCollection.findOne({ tranId: tran_id });
+  const funding = await fundingCollection.findOne({
+    tranId: tran_id,
+  });
 
   if (!funding) {
     throw new Error("Funding transaction not found.");
   }
 
-  // Already verified: prevent duplicate processing.
-  if (funding.status === "success") {
-    return true;
-  }
-
-  if (funding.status !== "pending") {
-    throw new Error("This funding transaction is not pending.");
+  // Only pending or already successful transactions can be verified.
+  if (!["pending", "success"].includes(funding.status)) {
+    throw new Error("This funding transaction is not eligible for verification.");
   }
 
   const sslcz = new SSLCommerzPayment(
@@ -1056,7 +1097,10 @@ async function verifyAndUpdateFunding(paymentData) {
     process.env.SSLCOMMERZ_IS_LIVE === "true"
   );
 
-  const validation = await sslcz.validate({ val_id });
+  // Verify directly with SSLCommerz.
+  const validation = await sslcz.validate({
+    val_id,
+  });
 
   const validStatus = ["VALID", "VALIDATED"].includes(
     validation?.status
@@ -1068,18 +1112,28 @@ async function verifyAndUpdateFunding(paymentData) {
   const correctAmount =
     Number(validation?.amount) === Number(funding.amount);
 
-  const correctCurrency = validation?.currency === "BDT";
+  const correctCurrency =
+    validation?.currency === funding.currency;
+
+  const safeRiskLevel =
+    String(validation?.risk_level ?? "0") !== "1";
 
   if (
     !validStatus ||
     !correctTransaction ||
     !correctAmount ||
     !correctCurrency ||
-    String(validation?.risk_level) === "1"
+    !safeRiskLevel
   ) {
     throw new Error("Payment verification failed.");
   }
 
+  // Idempotency: never update an already successful transaction again.
+  if (funding.status === "success") {
+    return true;
+  }
+
+  // Atomic update prevents duplicate successful processing.
   const result = await fundingCollection.updateOne(
     {
       tranId: funding.tranId,
@@ -1091,94 +1145,85 @@ async function verifyAndUpdateFunding(paymentData) {
         valId: val_id,
         paymentDate: new Date(),
         paymentMethod: validation.card_type || "SSLCommerz",
+        updatedAt: new Date(),
       },
     }
   );
 
-  if (result.modifiedCount === 0) {
-    const latest = await fundingCollection.findOne({
-      tranId: funding.tranId,
-    });
-
-    if (latest?.status !== "success") {
-      throw new Error("Unable to confirm funding payment.");
-    }
+  if (result.modifiedCount === 1) {
+    return true;
   }
 
-  return true;
+  // Another callback may have completed the transaction concurrently.
+  const latest = await fundingCollection.findOne({
+    tranId: funding.tranId,
+  });
+
+  if (latest?.status === "success") {
+    return true;
+  }
+
+  throw new Error("Unable to confirm funding payment.");
 }
 
-// SUCCESS CALLBACK
+// ================= SUCCESS CALLBACK =================
+
 app.post("/api/funding/success", async (req, res) => {
   try {
     await verifyAndUpdateFunding(req.body);
 
-    res.redirect(
+    return res.redirect(
       `${process.env.FRONTEND_URL}/dashboard/funding?status=success`
     );
   } catch (error) {
     console.error("Payment Verification Error:", error);
 
-    res.redirect(
+    return res.redirect(
       `${process.env.FRONTEND_URL}/dashboard/funding?status=failed`
     );
   }
 });
 
-// FAIL CALLBACK
-app.post("/api/funding/fail", async (req, res) => {
-  try {
-    await db.collection("fundings").updateOne(
-      {
-        tranId: req.body.tran_id,
-        status: "pending",
-      },
-      {
-        $set: { status: "failed" },
-      }
-    );
-  } catch (error) {
-    console.error("Payment Fail Callback Error:", error);
-  }
+// ================= FAIL CALLBACK =================
 
-  res.redirect(
+// Do not mark the database transaction as failed based only on
+// an unverified browser/gateway callback.
+// A genuine successful payment may still be verified later by IPN.
+
+app.post("/api/funding/fail", async (req, res) => {
+  return res.redirect(
     `${process.env.FRONTEND_URL}/dashboard/funding?status=failed`
   );
 });
 
-// CANCEL CALLBACK
-app.post("/api/funding/cancel", async (req, res) => {
-  try {
-    await db.collection("fundings").updateOne(
-      {
-        tranId: req.body.tran_id,
-        status: "pending",
-      },
-      {
-        $set: { status: "cancelled" },
-      }
-    );
-  } catch (error) {
-    console.error("Payment Cancel Callback Error:", error);
-  }
+// ================= CANCEL CALLBACK =================
 
-  res.redirect(
+// Do not change the transaction's canonical payment status here.
+// SSLCommerz IPN or server-side verification should determine
+// whether the transaction was actually paid.
+
+app.post("/api/funding/cancel", async (req, res) => {
+  return res.redirect(
     `${process.env.FRONTEND_URL}/dashboard/funding?status=cancelled`
   );
 });
 
-// IPN CALLBACK
+// ================= IPN CALLBACK =================
+
 app.post("/api/funding/ipn", async (req, res) => {
   try {
     await verifyAndUpdateFunding(req.body);
+
     return res.status(200).send("IPN processed.");
   } catch (error) {
     console.error("Funding IPN Error:", error);
+
     return res.status(400).send("IPN verification failed.");
   }
 });
 
 // ================= END FUNDING VERIFICATION =================
+
 
 
 
