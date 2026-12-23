@@ -907,15 +907,25 @@ app.patch(
  
 // ================= FUNDING: INITIALIZE PAYMENT =================
 
-app.post("/api/funding/init", requireAuth, async (req, res) => {
+
+// ================= FUNDING SYSTEM =================
+
+// ================= INITIALIZE FUNDING PAYMENT =================
+
+app.post("/api/funding/init", async (req, res) => {
   let tranId = null;
   let fundingCreated = false;
 
   try {
-    const { amount, phone } = req.body;
+    const { name, amount, phone } = req.body;
 
     const fundAmount = Number(amount);
+    const funderName =
+      typeof name === "string" ? name.trim() : "";
+    const cleanPhone =
+      typeof phone === "string" ? phone.trim() : "";
 
+    // Amount validation
     if (
       !Number.isSafeInteger(fundAmount) ||
       fundAmount < 10 ||
@@ -927,16 +937,26 @@ app.post("/api/funding/init", requireAuth, async (req, res) => {
       });
     }
 
+    // Name validation
     if (
-      typeof phone !== "string" ||
-      !/^01[3-9]\d{8}$/.test(phone)
+      funderName.length < 2 ||
+      funderName.length > 100
     ) {
       return res.status(400).json({
         success: false,
-        message: "Please provide a valid Bangladeshi phone number.",
+        message: "Please enter a valid name.",
       });
     }
 
+    // Bangladesh phone validation
+    if (!/^01[3-9]\d{8}$/.test(cleanPhone)) {
+      return res.status(400).json({
+        success: false,
+        message: "Please enter a valid Bangladeshi phone number.",
+      });
+    }
+
+    // Payment configuration validation
     if (
       !process.env.SSLCOMMERZ_STORE_ID ||
       !process.env.SSLCOMMERZ_STORE_PASSWORD ||
@@ -949,27 +969,53 @@ app.post("/api/funding/init", requireAuth, async (req, res) => {
       });
     }
 
-    const backendUrl = process.env.BACKEND_URL.replace(/\/+$/, "");
-    const frontendUrl = process.env.FRONTEND_URL.replace(/\/+$/, "");
+    const backendUrl =
+      process.env.BACKEND_URL.replace(/\/+$/, "");
 
+    const frontendUrl =
+      process.env.FRONTEND_URL.replace(/\/+$/, "");
+
+    // Optional login session
+    // Guest user is allowed to fund
+    let sessionUser = null;
+
+    try {
+      const session = await auth.api.getSession({
+        headers: req.headers,
+      });
+
+      if (session?.user) {
+        sessionUser = session.user;
+      }
+    } catch {
+      // Guest user
+    }
+
+    // Logged-in user's name is preferred
+    const finalName =
+      sessionUser?.name || funderName;
+
+    // Unique transaction ID
     tranId = `BB-${randomUUID()}`;
 
-    const fundingCollection = db.collection("fundings");
+    const fundingCollection =
+      db.collection("fundings");
 
+    // Save pending funding before gateway initialization
     await fundingCollection.insertOne({
       tranId,
-      userId: req.user.id,
-      userName: req.user.name,
-      userEmail: req.user.email,
+      userId: sessionUser?.id || null,
+      userName: finalName,
       amount: fundAmount,
       currency: "BDT",
-      phone,
+      phone: cleanPhone,
       status: "pending",
       createdAt: new Date(),
     });
 
     fundingCreated = true;
 
+    // SSLCommerz initialization
     const sslcz = new SSLCommerzPayment(
       process.env.SSLCOMMERZ_STORE_ID,
       process.env.SSLCOMMERZ_STORE_PASSWORD,
@@ -987,17 +1033,19 @@ app.post("/api/funding/init", requireAuth, async (req, res) => {
       ipn_url: `${backendUrl}/api/funding/ipn`,
 
       shipping_method: "NO",
-      product_name: "BloodBridge Organization Funding",
+      product_name: "BloodBridge Funding",
       product_category: "Donation",
       product_profile: "general",
 
-      cus_name: req.user.name || "BloodBridge User",
-      cus_email: req.user.email,
-      cus_add1: req.user.upazila || req.user.district || "Bangladesh",
-      cus_city: req.user.district || "Dhaka",
+      cus_name: finalName,
+      cus_email:
+        sessionUser?.email || "guest@bloodbridge.org",
+      cus_add1: "Bangladesh",
+      cus_city: "Dhaka",
       cus_postcode: "1000",
       cus_country: "Bangladesh",
-      cus_phone: phone,
+      cus_phone: cleanPhone,
+
       num_of_item: 1,
     };
 
@@ -1019,7 +1067,7 @@ app.post("/api/funding/init", requireAuth, async (req, res) => {
 
       return res.status(502).json({
         success: false,
-        message: "Unable to initialize payment.",
+        message: "Unable to initialize payment gateway.",
       });
     }
 
@@ -1030,7 +1078,10 @@ app.post("/api/funding/init", requireAuth, async (req, res) => {
       tranId,
     });
   } catch (error) {
-    console.error("Funding Initialization Error:", error);
+    console.error(
+      "Funding Initialization Error:",
+      error
+    );
 
     if (tranId && fundingCreated) {
       try {
@@ -1047,7 +1098,10 @@ app.post("/api/funding/init", requireAuth, async (req, res) => {
           }
         );
       } catch (dbError) {
-        console.error("Funding Status Update Error:", dbError);
+        console.error(
+          "Funding status update error:",
+          dbError
+        );
       }
     }
 
@@ -1058,10 +1112,7 @@ app.post("/api/funding/init", requireAuth, async (req, res) => {
   }
 });
 
-// ================= END FUNDING INITIALIZATION =================
-
-
-// ================= FUNDING: PAYMENT VERIFICATION =================
+// ================= PAYMENT VERIFICATION =================
 
 async function verifyAndUpdateFunding(paymentData) {
   const { tran_id, val_id } = paymentData || {};
@@ -1072,10 +1123,13 @@ async function verifyAndUpdateFunding(paymentData) {
     !tran_id.trim() ||
     !val_id.trim()
   ) {
-    throw new Error("Transaction ID or Validation ID missing.");
+    throw new Error(
+      "Transaction ID or Validation ID missing."
+    );
   }
 
-  const fundingCollection = db.collection("fundings");
+  const fundingCollection =
+    db.collection("fundings");
 
   const funding = await fundingCollection.findOne({
     tranId: tran_id,
@@ -1085,8 +1139,13 @@ async function verifyAndUpdateFunding(paymentData) {
     throw new Error("Funding transaction not found.");
   }
 
-  if (!["pending", "success"].includes(funding.status)) {
-    throw new Error("This funding transaction is not eligible for verification.");
+  // Only pending transactions can be verified
+  if (
+    !["pending", "success"].includes(funding.status)
+  ) {
+    throw new Error(
+      "Funding transaction is not eligible for verification."
+    );
   }
 
   const sslcz = new SSLCommerzPayment(
@@ -1095,26 +1154,29 @@ async function verifyAndUpdateFunding(paymentData) {
     process.env.SSLCOMMERZ_IS_LIVE === "true"
   );
 
-  // Verify transaction directly with SSLCommerz.
+  // Validate transaction directly with SSLCommerz
   const validation = await sslcz.validate({
     val_id,
   });
 
-  const validStatus = ["VALID", "VALIDATED"].includes(
-    validation?.status
-  );
+  const validStatus = [
+    "VALID",
+    "VALIDATED",
+  ].includes(validation?.status);
 
   const correctTransaction =
     validation?.tran_id === funding.tranId;
 
   const correctAmount =
-    Number(validation?.amount) === Number(funding.amount);
+    Number(validation?.amount) ===
+    Number(funding.amount);
 
   const correctCurrency =
     validation?.currency === funding.currency;
 
   const safeRiskLevel =
-    String(validation?.risk_level) === "0";
+    validation?.risk_level == null ||
+    String(validation.risk_level) === "0";
 
   if (
     !validStatus ||
@@ -1123,15 +1185,17 @@ async function verifyAndUpdateFunding(paymentData) {
     !correctCurrency ||
     !safeRiskLevel
   ) {
-    throw new Error("Payment verification failed.");
+    throw new Error(
+      "SSLCommerz payment verification failed."
+    );
   }
 
-  // Already successful: do not process again.
+  // Already successful
   if (funding.status === "success") {
     return true;
   }
 
-  // Atomic update protects against duplicate callbacks.
+  // Atomic update prevents duplicate callback processing
   const result = await fundingCollection.updateOne(
     {
       tranId: funding.tranId,
@@ -1142,7 +1206,8 @@ async function verifyAndUpdateFunding(paymentData) {
         status: "success",
         valId: val_id,
         paymentDate: new Date(),
-        paymentMethod: validation.card_type || "SSLCommerz",
+        paymentMethod:
+          validation.card_type || "SSLCommerz",
         updatedAt: new Date(),
       },
     }
@@ -1152,7 +1217,7 @@ async function verifyAndUpdateFunding(paymentData) {
     return true;
   }
 
-  // Another callback may have successfully processed it.
+  // Check if another callback already processed it
   const latest = await fundingCollection.findOne({
     tranId: funding.tranId,
   });
@@ -1161,13 +1226,16 @@ async function verifyAndUpdateFunding(paymentData) {
     return true;
   }
 
-  throw new Error("Unable to confirm funding payment.");
+  throw new Error(
+    "Unable to confirm funding payment."
+  );
 }
 
 // ================= SUCCESS CALLBACK =================
 
 app.post("/api/funding/success", async (req, res) => {
-  const frontendUrl = process.env.FRONTEND_URL.replace(/\/+$/, "");
+  const frontendUrl =
+    process.env.FRONTEND_URL.replace(/\/+$/, "");
 
   try {
     await verifyAndUpdateFunding(req.body);
@@ -1176,7 +1244,10 @@ app.post("/api/funding/success", async (req, res) => {
       `${frontendUrl}/funding?status=success`
     );
   } catch (error) {
-    console.error("Payment Verification Error:", error);
+    console.error(
+      "Payment Verification Error:",
+      error
+    );
 
     return res.redirect(
       `${frontendUrl}/funding?status=failed`
@@ -1187,10 +1258,11 @@ app.post("/api/funding/success", async (req, res) => {
 // ================= FAIL CALLBACK =================
 
 app.post("/api/funding/fail", async (req, res) => {
-  const frontendUrl = process.env.FRONTEND_URL.replace(/\/+$/, "");
+  const frontendUrl =
+    process.env.FRONTEND_URL.replace(/\/+$/, "");
 
-  // Do not change the canonical transaction status
-  // using an unverified fail callback.
+  // Do not trust unverified fail callback
+  // to change the payment status
 
   return res.redirect(
     `${frontendUrl}/funding?status=failed`
@@ -1200,10 +1272,11 @@ app.post("/api/funding/fail", async (req, res) => {
 // ================= CANCEL CALLBACK =================
 
 app.post("/api/funding/cancel", async (req, res) => {
-  const frontendUrl = process.env.FRONTEND_URL.replace(/\/+$/, "");
+  const frontendUrl =
+    process.env.FRONTEND_URL.replace(/\/+$/, "");
 
-  // Payment status must be confirmed by server-side
-  // validation or the verified IPN callback.
+  // Do not mark a payment cancelled
+  // based only on an unverified callback
 
   return res.redirect(
     `${frontendUrl}/funding?status=cancelled`
@@ -1216,43 +1289,20 @@ app.post("/api/funding/ipn", async (req, res) => {
   try {
     await verifyAndUpdateFunding(req.body);
 
-    return res.status(200).send("IPN processed.");
+    return res.status(200).send(
+      "Funding IPN processed successfully."
+    );
   } catch (error) {
-    console.error("Funding IPN Error:", error);
-
-    return res.status(400).send("IPN verification failed.");
-  }
-});
-
-// ================= END FUNDING VERIFICATION =================
-
-
-
-
-
-// ================= GET DONOR PROFILE =================
-
-app.get("/api/profile", requireAuth, async (req, res) => {
-  try {
-    const user = await db.collection("users").findOne(
-      { _id: new ObjectId(req.user.id) },
-      { projection: { password: 0 } }
+    console.error(
+      "Funding IPN Error:",
+      error
     );
 
-    if (!user) {
-      return res.status(404).json({
-        message: "User not found",
-      });
-    }
-
-    res.json(user);
-  } catch (error) {
-    res.status(500).json({
-      message: "Failed to fetch profile",
-    });
+    return res.status(400).send(
+      "Funding IPN verification failed."
+    );
   }
 });
-
 
 // ================= GET FUNDING HISTORY =================
 
@@ -1260,41 +1310,10 @@ app.get("/api/funding", requireAuth, async (req, res) => {
   try {
     const fundings = await db
       .collection("fundings")
-      .find({ status: "success" })
-      .project({
-        userName: 0,
-        userEmail: 0,
-        phone: 0,
-        userId: 0,
-        tranId: 0
-      })
-      .sort({ paymentDate: -1 })
-      .toArray();
-
-    res.status(200).json({
-      success: true,
-      fundings,
-    });
-  } catch (error) {
-    console.error("Funding History Error:", error);
-
-    res.status(500).json({
-      success: false,
-      message: "Failed to fetch funding history.",
-    });
-  }
-});
-
-// ================= GET TOTAL FUNDING =================
-
-
-
-app.get("/api/funding", requireAuth, async (req, res) => {
-  try {
-    const fundings = await db
-      .collection("fundings")
       .find(
-        { status: "success" },
+        {
+          status: "success",
+        },
         {
           projection: {
             _id: 1,
@@ -1306,15 +1325,32 @@ app.get("/api/funding", requireAuth, async (req, res) => {
           },
         }
       )
-      .sort({ paymentDate: -1 })
+      .sort({
+        paymentDate: -1,
+      })
       .toArray();
 
     return res.status(200).json({
       success: true,
-      fundings,
+      fundings: fundings.map((funding) => ({
+        _id: funding._id,
+        userName:
+          funding.userName ||
+          "BloodBridge Supporter",
+        amount: funding.amount,
+        currency: funding.currency || "BDT",
+        paymentDate:
+          funding.paymentDate || null,
+        paymentMethod:
+          funding.paymentMethod ||
+          "SSLCommerz",
+      })),
     });
   } catch (error) {
-    console.error("Funding History Error:", error);
+    console.error(
+      "Funding History Error:",
+      error
+    );
 
     return res.status(500).json({
       success: false,
@@ -1322,6 +1358,59 @@ app.get("/api/funding", requireAuth, async (req, res) => {
     });
   }
 });
+
+// ================= GET TOTAL FUNDING =================
+
+app.get(
+  "/api/funding/total",
+  requireAuth,
+  async (req, res) => {
+    try {
+      const result = await db
+        .collection("fundings")
+        .aggregate([
+          {
+            $match: {
+              status: "success",
+            },
+          },
+          {
+            $group: {
+              _id: null,
+              totalAmount: {
+                $sum: "$amount",
+              },
+              totalTransactions: {
+                $sum: 1,
+              },
+            },
+          },
+        ])
+        .toArray();
+
+      return res.status(200).json({
+        success: true,
+        totalAmount:
+          result[0]?.totalAmount || 0,
+        totalTransactions:
+          result[0]?.totalTransactions || 0,
+      });
+    } catch (error) {
+      console.error(
+        "Total Funding Error:",
+        error
+      );
+
+      return res.status(500).json({
+        success: false,
+        message: "Failed to calculate total funding.",
+      });
+    }
+  }
+);
+
+// ================= END FUNDING SYSTEM =================
+
 
 
 
