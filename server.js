@@ -1361,53 +1361,54 @@ app.get("/api/funding", requireAuth, async (req, res) => {
 
 // ================= GET TOTAL FUNDING =================
 
-app.get(
-  "/api/funding/total",
-  requireAuth,
-  async (req, res) => {
-    try {
-      const result = await db
-        .collection("fundings")
-        .aggregate([
-          {
-            $match: {
-              status: "success",
-            },
-          },
-          {
-            $group: {
-              _id: null,
-              totalAmount: {
-                $sum: "$amount",
-              },
-              totalTransactions: {
-                $sum: 1,
-              },
-            },
-          },
-        ])
-        .toArray();
-
-      return res.status(200).json({
-        success: true,
-        totalAmount:
-          result[0]?.totalAmount || 0,
-        totalTransactions:
-          result[0]?.totalTransactions || 0,
-      });
-    } catch (error) {
-      console.error(
-        "Total Funding Error:",
-        error
-      );
-
-      return res.status(500).json({
+// Admin & Volunteer: Total Successful Funding
+app.get("/api/funding/total", requireAuth, async (req, res) => {
+  try {
+    // Only Admin and Volunteer can access
+    if (!["admin", "volunteer"].includes(req.user.role)) {
+      return res.status(403).json({
         success: false,
-        message: "Failed to calculate total funding.",
+        message: "Access denied. Admin or Volunteer only.",
       });
     }
+
+    const result = await db
+      .collection("fundings")
+      .aggregate([
+        {
+          $match: {
+            status: "success",
+          },
+        },
+        {
+          $group: {
+            _id: null,
+            totalAmount: {
+              $sum: "$amount",
+            },
+            totalTransactions: {
+              $sum: 1,
+            },
+          },
+        },
+      ])
+      .toArray();
+
+    return res.status(200).json({
+      success: true,
+      totalAmount: result[0]?.totalAmount || 0,
+      totalTransactions: result[0]?.totalTransactions || 0,
+      currency: "BDT",
+    });
+  } catch (error) {
+    console.error("Total Funding Error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Failed to calculate total funding.",
+    });
   }
-);
+});
 
 // ================= END FUNDING SYSTEM =================
 
