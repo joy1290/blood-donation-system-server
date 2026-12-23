@@ -904,7 +904,8 @@ app.patch(
 
 
 
- // ================= FUNDING: INITIALIZE PAYMENT =================
+ 
+// ================= FUNDING: INITIALIZE PAYMENT =================
 
 app.post("/api/funding/init", requireAuth, async (req, res) => {
   let tranId = null;
@@ -948,6 +949,9 @@ app.post("/api/funding/init", requireAuth, async (req, res) => {
       });
     }
 
+    const backendUrl = process.env.BACKEND_URL.replace(/\/+$/, "");
+    const frontendUrl = process.env.FRONTEND_URL.replace(/\/+$/, "");
+
     tranId = `BB-${randomUUID()}`;
 
     const fundingCollection = db.collection("fundings");
@@ -971,9 +975,6 @@ app.post("/api/funding/init", requireAuth, async (req, res) => {
       process.env.SSLCOMMERZ_STORE_PASSWORD,
       process.env.SSLCOMMERZ_IS_LIVE === "true"
     );
-
-    const backendUrl = process.env.BACKEND_URL.replace(/\/+$/, "");
-    const frontendUrl = process.env.FRONTEND_URL.replace(/\/+$/, "");
 
     const paymentData = {
       total_amount: fundAmount,
@@ -1031,8 +1032,6 @@ app.post("/api/funding/init", requireAuth, async (req, res) => {
   } catch (error) {
     console.error("Funding Initialization Error:", error);
 
-    // If payment initialization failed after creating a transaction,
-    // mark it as init_failed only if it is still pending.
     if (tranId && fundingCreated) {
       try {
         await db.collection("fundings").updateOne(
@@ -1086,7 +1085,6 @@ async function verifyAndUpdateFunding(paymentData) {
     throw new Error("Funding transaction not found.");
   }
 
-  // Only pending or already successful transactions can be verified.
   if (!["pending", "success"].includes(funding.status)) {
     throw new Error("This funding transaction is not eligible for verification.");
   }
@@ -1097,7 +1095,7 @@ async function verifyAndUpdateFunding(paymentData) {
     process.env.SSLCOMMERZ_IS_LIVE === "true"
   );
 
-  // Verify directly with SSLCommerz.
+  // Verify transaction directly with SSLCommerz.
   const validation = await sslcz.validate({
     val_id,
   });
@@ -1116,7 +1114,7 @@ async function verifyAndUpdateFunding(paymentData) {
     validation?.currency === funding.currency;
 
   const safeRiskLevel =
-    String(validation?.risk_level ?? "0") !== "1";
+    String(validation?.risk_level) === "0";
 
   if (
     !validStatus ||
@@ -1128,12 +1126,12 @@ async function verifyAndUpdateFunding(paymentData) {
     throw new Error("Payment verification failed.");
   }
 
-  // Idempotency: never update an already successful transaction again.
+  // Already successful: do not process again.
   if (funding.status === "success") {
     return true;
   }
 
-  // Atomic update prevents duplicate successful processing.
+  // Atomic update protects against duplicate callbacks.
   const result = await fundingCollection.updateOne(
     {
       tranId: funding.tranId,
@@ -1154,7 +1152,7 @@ async function verifyAndUpdateFunding(paymentData) {
     return true;
   }
 
-  // Another callback may have completed the transaction concurrently.
+  // Another callback may have successfully processed it.
   const latest = await fundingCollection.findOne({
     tranId: funding.tranId,
   });
@@ -1169,42 +1167,46 @@ async function verifyAndUpdateFunding(paymentData) {
 // ================= SUCCESS CALLBACK =================
 
 app.post("/api/funding/success", async (req, res) => {
+  const frontendUrl = process.env.FRONTEND_URL.replace(/\/+$/, "");
+
   try {
     await verifyAndUpdateFunding(req.body);
 
- return res.redirect(
-  `${process.env.FRONTEND_URL}/funding?status=success`
-);
+    return res.redirect(
+      `${frontendUrl}/funding?status=success`
+    );
   } catch (error) {
     console.error("Payment Verification Error:", error);
 
-  return res.redirect(
-  `${process.env.FRONTEND_URL}/funding?status=failed`
-);
+    return res.redirect(
+      `${frontendUrl}/funding?status=failed`
+    );
   }
 });
 
 // ================= FAIL CALLBACK =================
 
-// Do not mark the database transaction as failed based only on
-// an unverified browser/gateway callback.
-// A genuine successful payment may still be verified later by IPN.
-
 app.post("/api/funding/fail", async (req, res) => {
+  const frontendUrl = process.env.FRONTEND_URL.replace(/\/+$/, "");
+
+  // Do not change the canonical transaction status
+  // using an unverified fail callback.
+
   return res.redirect(
-    `${process.env.FRONTEND_URL}/funding?status=failed`
+    `${frontendUrl}/funding?status=failed`
   );
 });
 
 // ================= CANCEL CALLBACK =================
 
-// Do not change the transaction's canonical payment status here.
-// SSLCommerz IPN or server-side verification should determine
-// whether the transaction was actually paid.
-
 app.post("/api/funding/cancel", async (req, res) => {
+  const frontendUrl = process.env.FRONTEND_URL.replace(/\/+$/, "");
+
+  // Payment status must be confirmed by server-side
+  // validation or the verified IPN callback.
+
   return res.redirect(
-    `${process.env.FRONTEND_URL}/funding?status=cancelled`
+    `${frontendUrl}/funding?status=cancelled`
   );
 });
 
@@ -1222,7 +1224,8 @@ app.post("/api/funding/ipn", async (req, res) => {
   }
 });
 
-// ================= END FUNDING VERIFICATION =================, n
+// ================= END FUNDING VERIFICATION =================
+
 
 
 
@@ -1284,34 +1287,40 @@ app.get("/api/funding", requireAuth, async (req, res) => {
 
 // ================= GET TOTAL FUNDING =================
 
-app.get("/api/funding/total", requireAuth, async (req, res) => {
+
+app.get("/api/funding", requireAuth, async (req, res) => {
   try {
-    const result = await db
+    const fundings = await db
       .collection("fundings")
-      .aggregate([
-        { $match: { status: "success" } },
+      .find(
+        { status: "success" },
         {
-          $group: {
-            _id: null,
-            totalAmount: { $sum: "$amount" },
+          projection: {
+            _id: 1,
+            userName: 1,
+            amount: 1,
+            paymentDate: 1,
+            paymentMethod: 1,
           },
-        },
-      ])
+        }
+      )
+      .sort({ paymentDate: -1 })
       .toArray();
 
-    res.status(200).json({
+    return res.status(200).json({
       success: true,
-      totalFunding: result[0]?.totalAmount || 0,
+      fundings,
     });
   } catch (error) {
-    console.error("Total Funding Error:", error);
+    console.error("Funding History Error:", error);
 
-    res.status(500).json({
+    return res.status(500).json({
       success: false,
-      message: "Failed to calculate total funding.",
+      message: "Failed to load funding history.",
     });
   }
 });
+
 
 
 // ================= UPDATE DONOR PROFILE =================
