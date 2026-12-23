@@ -1288,6 +1288,7 @@ app.get("/api/funding", requireAuth, async (req, res) => {
 // ================= GET TOTAL FUNDING =================
 
 
+
 app.get("/api/funding", requireAuth, async (req, res) => {
   try {
     const fundings = await db
@@ -1299,6 +1300,7 @@ app.get("/api/funding", requireAuth, async (req, res) => {
             _id: 1,
             userName: 1,
             amount: 1,
+            currency: 1,
             paymentDate: 1,
             paymentMethod: 1,
           },
