@@ -912,16 +912,15 @@ app.patch(
 
 // ================= INITIALIZE FUNDING PAYMENT =================
 
-app.post("/api/funding/init", async (req, res) => {
+
+app.post("/api/funding/init", requireAuth, async (req, res) => {
   let tranId = null;
   let fundingCreated = false;
 
   try {
-    const { name, amount, phone } = req.body;
+    const { amount, phone } = req.body;
 
     const fundAmount = Number(amount);
-    const funderName =
-      typeof name === "string" ? name.trim() : "";
     const cleanPhone =
       typeof phone === "string" ? phone.trim() : "";
 
@@ -937,18 +936,7 @@ app.post("/api/funding/init", async (req, res) => {
       });
     }
 
-    // Name validation
-    if (
-      funderName.length < 2 ||
-      funderName.length > 100
-    ) {
-      return res.status(400).json({
-        success: false,
-        message: "Please enter a valid name.",
-      });
-    }
-
-    // Bangladesh phone validation
+    // Phone validation
     if (!/^01[3-9]\d{8}$/.test(cleanPhone)) {
       return res.status(400).json({
         success: false,
@@ -956,7 +944,19 @@ app.post("/api/funding/init", async (req, res) => {
       });
     }
 
-    // Payment configuration validation
+    // Authenticated user information
+    const userId = req.user.id;
+    const funderName = req.user.name;
+    const funderEmail = req.user.email;
+
+    if (!funderName || !funderEmail) {
+      return res.status(400).json({
+        success: false,
+        message: "Your profile information is incomplete.",
+      });
+    }
+
+    // Payment configuration
     if (
       !process.env.SSLCOMMERZ_STORE_ID ||
       !process.env.SSLCOMMERZ_STORE_PASSWORD ||
@@ -975,37 +975,17 @@ app.post("/api/funding/init", async (req, res) => {
     const frontendUrl =
       process.env.FRONTEND_URL.replace(/\/+$/, "");
 
-    // Optional login session
-    // Guest user is allowed to fund
-    let sessionUser = null;
-
-    try {
-      const session = await auth.api.getSession({
-        headers: req.headers,
-      });
-
-      if (session?.user) {
-        sessionUser = session.user;
-      }
-    } catch {
-      // Guest user
-    }
-
-    // Logged-in user's name is preferred
-    const finalName =
-      sessionUser?.name || funderName;
-
     // Unique transaction ID
     tranId = `BB-${randomUUID()}`;
 
-    const fundingCollection =
-      db.collection("fundings");
+    const fundingCollection = db.collection("fundings");
 
-    // Save pending funding before gateway initialization
+    // Create pending funding
     await fundingCollection.insertOne({
       tranId,
-      userId: sessionUser?.id || null,
-      userName: finalName,
+      userId,
+      userName: funderName,
+      userEmail: funderEmail,
       amount: fundAmount,
       currency: "BDT",
       phone: cleanPhone,
@@ -1015,7 +995,7 @@ app.post("/api/funding/init", async (req, res) => {
 
     fundingCreated = true;
 
-    // SSLCommerz initialization
+    // Initialize SSLCommerz
     const sslcz = new SSLCommerzPayment(
       process.env.SSLCOMMERZ_STORE_ID,
       process.env.SSLCOMMERZ_STORE_PASSWORD,
@@ -1037,9 +1017,8 @@ app.post("/api/funding/init", async (req, res) => {
       product_category: "Donation",
       product_profile: "general",
 
-      cus_name: finalName,
-      cus_email:
-        sessionUser?.email || "guest@bloodbridge.org",
+      cus_name: funderName,
+      cus_email: funderEmail,
       cus_add1: "Bangladesh",
       cus_city: "Dhaka",
       cus_postcode: "1000",
@@ -1078,10 +1057,7 @@ app.post("/api/funding/init", async (req, res) => {
       tranId,
     });
   } catch (error) {
-    console.error(
-      "Funding Initialization Error:",
-      error
-    );
+    console.error("Funding Initialization Error:", error);
 
     if (tranId && fundingCreated) {
       try {
@@ -1098,10 +1074,7 @@ app.post("/api/funding/init", async (req, res) => {
           }
         );
       } catch (dbError) {
-        console.error(
-          "Funding status update error:",
-          dbError
-        );
+        console.error("Funding status update error:", dbError);
       }
     }
 
@@ -1111,6 +1084,7 @@ app.post("/api/funding/init", async (req, res) => {
     });
   }
 });
+
 
 // ================= PAYMENT VERIFICATION =================
 
@@ -1306,8 +1280,20 @@ app.post("/api/funding/ipn", async (req, res) => {
 
 // ================= GET FUNDING HISTORY =================
 
+
+ // ================= GET FUNDING HISTORY =================
+ // Admin & Volunteer Only
+
 app.get("/api/funding", requireAuth, async (req, res) => {
   try {
+    // Role protection
+    if (!["admin", "volunteer"].includes(req.user.role)) {
+      return res.status(403).json({
+        success: false,
+        message: "Access denied. Admin or Volunteer only.",
+      });
+    }
+
     const fundings = await db
       .collection("fundings")
       .find(
@@ -1335,22 +1321,16 @@ app.get("/api/funding", requireAuth, async (req, res) => {
       fundings: fundings.map((funding) => ({
         _id: funding._id,
         userName:
-          funding.userName ||
-          "BloodBridge Supporter",
+          funding.userName || "BloodBridge Supporter",
         amount: funding.amount,
         currency: funding.currency || "BDT",
-        paymentDate:
-          funding.paymentDate || null,
+        paymentDate: funding.paymentDate || null,
         paymentMethod:
-          funding.paymentMethod ||
-          "SSLCommerz",
+          funding.paymentMethod || "SSLCommerz",
       })),
     });
   } catch (error) {
-    console.error(
-      "Funding History Error:",
-      error
-    );
+    console.error("Funding History Error:", error);
 
     return res.status(500).json({
       success: false,
@@ -1358,6 +1338,7 @@ app.get("/api/funding", requireAuth, async (req, res) => {
     });
   }
 });
+
 
 // ================= GET TOTAL FUNDING =================
 
