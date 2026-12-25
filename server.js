@@ -140,6 +140,66 @@ app.get("/api/users/me", requireAuth, async (req, res) => {
   }
 });
 
+
+ // ================= PUBLIC DONOR SEARCH =================
+
+app.get("/api/donors", async (req, res) => {
+  try {
+    const { bloodGroup, district, upazila } = req.query;
+
+    const filter = {
+      role: "donor",
+      status: "active",
+    };
+
+    if (bloodGroup) {
+      filter.bloodGroup = bloodGroup;
+    }
+
+    if (district) {
+      filter.district = {
+        $regex: String(district).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
+        $options: "i",
+      };
+    }
+
+    if (upazila) {
+      filter.upazila = {
+        $regex: String(upazila).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
+        $options: "i",
+      };
+    }
+
+    const donors = await db
+      .collection("users")
+      .find(filter)
+      .project({
+        _id: 1,
+        name: 1,
+        avatar: 1,
+        bloodGroup: 1,
+        district: 1,
+        upazila: 1,
+      })
+      .sort({ createdAt: -1 })
+      .toArray();
+
+    return res.status(200).json({
+      success: true,
+      total: donors.length,
+      donors,
+    });
+  } catch (error) {
+    console.error("Public Donor Search Error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Failed to search donors.",
+    });
+  }
+});
+
+
     // ================= REGISTER =================
 
    
@@ -1590,19 +1650,18 @@ Rules:
 }
 
 const serverReady = startServer();
-
 export { serverReady };
 export default app;
 
 // Local development server
 if (!process.env.VERCEL) {
-  serverReady.then(() => {
-    app.listen(process.env.PORT || 5000, () => {
-      console.log(
-        `Server running on port ${process.env.PORT || 5000}`
-      );
+  serverReady
+    .then(() => {
+      app.listen(process.env.PORT || 5000, () => {
+        console.log(`Server running on port ${process.env.PORT || 5000}`);
+      });
+    })
+    .catch((error) => {
+      console.error("Server startup failed:", error);
     });
-  }).catch((error) => {
-    console.error("Server startup failed:", error);
-  });
 }
