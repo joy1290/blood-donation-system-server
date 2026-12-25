@@ -770,6 +770,8 @@ app.get(
 
 // ================= ADMIN: UPDATE REQUEST STATUS =================
 
+// ================= ADMIN: UPDATE DONATION REQUEST =================
+
 app.patch(
   "/api/admin/requests/:id",
   requireAuth,
@@ -777,7 +779,17 @@ app.patch(
   async (req, res) => {
     try {
       const { id } = req.params;
-      const { status } = req.body;
+
+      const {
+        recipientName,
+        bloodGroup,
+        district,
+        upazila,
+        hospital,
+        donationDate,
+        donationTime,
+        status,
+      } = req.body;
 
       const allowedStatuses = [
         "pending",
@@ -786,9 +798,41 @@ app.patch(
         "cancelled",
       ];
 
+      const allowedBloodGroups = [
+        "A+",
+        "A-",
+        "B+",
+        "B-",
+        "AB+",
+        "AB-",
+        "O+",
+        "O-",
+      ];
+
       if (!ObjectId.isValid(id)) {
         return res.status(400).json({
           message: "Invalid request ID",
+        });
+      }
+
+      if (
+        !recipientName?.trim() ||
+        !bloodGroup ||
+        !district?.trim() ||
+        !upazila?.trim() ||
+        !hospital?.trim() ||
+        !donationDate ||
+        !donationTime ||
+        !status
+      ) {
+        return res.status(400).json({
+          message: "All donation request fields are required",
+        });
+      }
+
+      if (!allowedBloodGroups.includes(bloodGroup)) {
+        return res.status(400).json({
+          message: "Invalid blood group",
         });
       }
 
@@ -802,7 +846,19 @@ app.patch(
         .collection("donationRequests")
         .updateOne(
           { _id: new ObjectId(id) },
-          { $set: { status } }
+          {
+            $set: {
+              recipientName: recipientName.trim(),
+              bloodGroup,
+              district: district.trim(),
+              upazila: upazila.trim(),
+              hospital: hospital.trim(),
+              donationDate,
+              donationTime,
+              status,
+              updatedAt: new Date(),
+            },
+          }
         );
 
       if (result.matchedCount === 0) {
@@ -812,13 +868,15 @@ app.patch(
       }
 
       res.status(200).json({
-        message: "Request status updated successfully",
+        success: true,
+        message: "Donation request updated successfully",
       });
     } catch (error) {
-      console.error("Admin Update Request Error:", error);
+      console.error("Admin Edit Request Error:", error);
 
       res.status(500).json({
-        message: "Failed to update request status",
+        success: false,
+        message: "Failed to update donation request",
       });
     }
   }
