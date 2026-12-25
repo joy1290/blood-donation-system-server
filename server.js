@@ -1570,6 +1570,56 @@ app.get("/api/funding/total", requireAuth, async (req, res) => {
 
 
 
+// ================= GET DONOR PROFILE =================
+
+app.get("/api/profile", requireAuth, async (req, res) => {
+  try {
+    if (!ObjectId.isValid(req.user.id)) {
+      return res.status(400).json({
+        message: "Invalid user ID",
+      });
+    }
+
+    const user = await db.collection("users").findOne(
+      {
+        _id: new ObjectId(req.user.id),
+      },
+      {
+        projection: {
+          name: 1,
+          email: 1,
+          bloodGroup: 1,
+          district: 1,
+          upazila: 1,
+          image: 1,
+          avatar: 1,
+        },
+      }
+    );
+
+    if (!user) {
+      return res.status(404).json({
+        message: "User not found",
+      });
+    }
+
+    res.status(200).json({
+      name: user.name || "",
+      email: user.email || "",
+      bloodGroup: user.bloodGroup || "",
+      district: user.district || "",
+      upazila: user.upazila || "",
+      image: user.image || user.avatar || "",
+    });
+  } catch (error) {
+    console.error("Get Profile Error:", error);
+
+    res.status(500).json({
+      message: "Failed to load profile",
+    });
+  }
+});
+
 
 // ================= UPDATE DONOR PROFILE =================
 
