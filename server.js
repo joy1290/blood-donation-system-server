@@ -880,6 +880,63 @@ function verifyVolunteer(req, res, next) {
   next();
 }
 
+// ================= VOLUNTEER: DASHBOARD STATS =================
+
+app.get(
+  "/api/volunteer/stats",
+  requireAuth,
+  verifyVolunteer,
+  async (req, res) => {
+    try {
+      const totalUsers = await db
+        .collection("users")
+        .countDocuments({});
+
+      const totalRequests = await db
+        .collection("donationRequests")
+        .countDocuments({});
+
+      const fundingResult = await db
+        .collection("fundings")
+        .aggregate([
+          {
+            $match: {
+              status: "success",
+            },
+          },
+          {
+            $group: {
+              _id: null,
+              totalAmount: {
+                $sum: "$amount",
+              },
+              totalTransactions: {
+                $sum: 1,
+              },
+            },
+          },
+        ])
+        .toArray();
+
+      return res.status(200).json({
+        success: true,
+        totalUsers,
+        totalRequests,
+        totalFunding: fundingResult[0]?.totalAmount || 0,
+        totalTransactions:
+          fundingResult[0]?.totalTransactions || 0,
+      });
+    } catch (error) {
+      console.error("Volunteer Stats Error:", error);
+
+      return res.status(500).json({
+        success: false,
+        message: "Failed to load volunteer dashboard stats.",
+      });
+    }
+  }
+);
+
 // ================= VOLUNTEER: GET REQUESTS =================
 
 app.get(
