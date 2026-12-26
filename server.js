@@ -1456,19 +1456,11 @@ app.post("/api/funding/ipn", async (req, res) => {
 // ================= GET FUNDING HISTORY =================
 
 
+ 
  // ================= GET FUNDING HISTORY =================
- // Admin & Volunteer Only
 
 app.get("/api/funding", requireAuth, async (req, res) => {
   try {
-    // Role protection
-    if (!["admin", "volunteer"].includes(req.user.role)) {
-      return res.status(403).json({
-        success: false,
-        message: "Access denied. Admin or Volunteer only.",
-      });
-    }
-
     const fundings = await db
       .collection("fundings")
       .find(
@@ -1513,6 +1505,7 @@ app.get("/api/funding", requireAuth, async (req, res) => {
     });
   }
 });
+
 
 
 // ================= GET TOTAL FUNDING =================
